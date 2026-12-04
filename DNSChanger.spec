@@ -3,8 +3,9 @@
 import os
 import sys
 
-# Percorso della directory del progetto
-PROJECT_DIR = os.path.abspath(os.path.dirname(__file__))
+# Percorso della directory del progetto. PyInstaller esegue lo spec con exec()
+# e non definisce __file__: SPECPATH è la directory che contiene lo spec.
+PROJECT_DIR = SPECPATH
 
 block_cipher = None
 

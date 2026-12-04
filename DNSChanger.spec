@@ -58,7 +58,9 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # UPX decompresses the executable at every launch: slower startup and more
+    # antivirus false positives. Not worth the smaller file.
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,

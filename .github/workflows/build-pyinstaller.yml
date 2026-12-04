@@ -8,48 +8,53 @@ on:
         required: false
         default: 'dev'
 
+env:
+  PYINSTALLER_VERSION: '6.22.3'
+
 jobs:
   build-pyinstaller:
     runs-on: windows-latest
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v7
-    
+
     - name: Set up Python
       uses: actions/setup-python@v7
       with:
         python-version: '3.13'
-    
+        cache: 'pip'
+        cache-dependency-path: requirements.txt
+
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-        pip install pyinstaller
-    
+        pip install "pyinstaller==${{ env.PYINSTALLER_VERSION }}"
+
     - name: Build with PyInstaller
       run: |
         pyinstaller DNSChanger.spec
-    
+
     - name: Create artifact directory
       run: |
         mkdir release
         copy dist\DNSChanger.exe release\
         copy dns_providers.yaml release\
         copy README.md release\
-    
+
+    - name: Create build info
+      run: |
+        echo "Build Information:" > release\BUILD_INFO.txt
+        echo "Date: $(Get-Date)" >> release\BUILD_INFO.txt
+        echo "Version: ${{ github.event.inputs.version || 'dev' }}" >> release\BUILD_INFO.txt
+        echo "Builder: PyInstaller ${{ env.PYINSTALLER_VERSION }}" >> release\BUILD_INFO.txt
+        echo "Commit: ${{ github.sha }}" >> release\BUILD_INFO.txt
+      shell: pwsh
+
     - name: Upload artifact
       uses: actions/upload-artifact@v7
       with:
         name: DNSChanger-PyInstaller-${{ github.event.inputs.version || 'dev' }}
         path: release/
         retention-days: 30
-    
-    - name: Create build info
-      run: |
-        echo "Build Information:" > release\BUILD_INFO.txt
-        echo "Date: $(Get-Date)" >> release\BUILD_INFO.txt
-        echo "Version: ${{ github.event.inputs.version || 'dev' }}" >> release\BUILD_INFO.txt
-        echo "Builder: PyInstaller" >> release\BUILD_INFO.txt
-        echo "Commit: ${{ github.sha }}" >> release\BUILD_INFO.txt
-      shell: pwsh

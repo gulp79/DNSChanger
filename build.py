@@ -55,9 +55,15 @@ def build_nuitka():
         "python", "-m", "nuitka",
         "--standalone",
         "--onefile",
+        # Keep the unpacked payload between runs: faster startup for the onefile exe.
+        "--onefile-cache-mode=cached",
+        "--onefile-tempdir-spec={CACHE_DIR}\\DNSChanger",
         "--windows-console-mode=disable",
         "--enable-plugin=tk-inter",
+        "--windows-icon-from-ico=icona.ico",
         "--windows-uac-admin",
+        # Link time optimizations cost build time, but shave startup cost.
+        "--lto=yes",
         "--output-filename=DNSChanger.exe",
         "dns_changer.py"
     ]

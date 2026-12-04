@@ -30,6 +30,9 @@ nuitka-crash-report.xml
 # Nuitka onefile temp
 *.onefile-build/
 
+# Nuitka cache (NUITKA_CACHE_DIR)
+.nuitka-cache/
+
 # Logs
 *.log
 

@@ -95,8 +95,7 @@ def create_release_package(builder_name):
     # Copy configuration and docs
     files_to_copy = [
         "dns_providers.yaml",
-        "README.md",
-        "CHANGELOG.md"
+        "README.md"
     ]
     
     for filename in files_to_copy:

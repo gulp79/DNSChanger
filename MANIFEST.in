@@ -2,7 +2,6 @@
 include README.md
 include AGENTS.md
 include LICENSE
-include CHANGELOG.md
 
 # Include configuration files
 include dns_providers.yaml

@@ -172,11 +172,17 @@ class DNSVerifier:
         successful_domains = []
         failed_domains = []
         errors = []
-        
-        for domain in test_domains:
+
+        use_batch = hasattr(self.ps_adapter, 'resolve_dns_batch') and len(test_domains) > 1
+        if use_batch:
             try:
-                success, error = self.ps_adapter.resolve_dns(domain, timeout=timeout)
-                
+                batch_results = self.ps_adapter.resolve_dns_batch(test_domains, timeout=timeout)
+            except Exception as e:
+                logger.error(f"Batch DNS verification error: {e}")
+                batch_results = {d: (False, str(e)) for d in test_domains}
+
+            for domain in test_domains:
+                success, error = batch_results.get(domain, (False, "No result"))
                 if success:
                     successful_domains.append(domain)
                     logger.debug(f"Successfully resolved {domain}")
@@ -184,12 +190,24 @@ class DNSVerifier:
                     failed_domains.append(domain)
                     errors.append(f"{domain}: {error}")
                     logger.warning(f"Failed to resolve {domain}: {error}")
+        else:
+            for domain in test_domains:
+                try:
+                    success, error = self.ps_adapter.resolve_dns(domain, timeout=timeout)
                     
-            except Exception as e:
-                failed_domains.append(domain)
-                error_msg = f"{domain}: {str(e)}"
-                errors.append(error_msg)
-                logger.error(f"Error resolving {domain}: {e}")
+                    if success:
+                        successful_domains.append(domain)
+                        logger.debug(f"Successfully resolved {domain}")
+                    else:
+                        failed_domains.append(domain)
+                        errors.append(f"{domain}: {error}")
+                        logger.warning(f"Failed to resolve {domain}: {error}")
+                        
+                except Exception as e:
+                    failed_domains.append(domain)
+                    error_msg = f"{domain}: {str(e)}"
+                    errors.append(error_msg)
+                    logger.error(f"Error resolving {domain}: {e}")
         
         duration_ms = (time.time() - start_time) * 1000
         
@@ -198,7 +216,7 @@ class DNSVerifier:
             status = VerificationStatus.SUCCESS
         elif len(successful_domains) > 0:
             status = VerificationStatus.PARTIAL
-        elif duration_ms > (timeout * 1000 * len(test_domains)):
+        elif any("timed out" in err.lower() for err in errors) or duration_ms > (timeout * 1000 * len(test_domains)):
             status = VerificationStatus.TIMEOUT
         else:
             status = VerificationStatus.FAILED

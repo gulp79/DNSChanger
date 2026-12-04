@@ -46,9 +46,9 @@ Download the latest release from the [Releases](https://github.com/gulp79/DNSCha
 
 1. Launch the application and accept the UAC prompt.
 2. Select one or more network interfaces.
-3. Choose a DNS provider.
+3. Use the search box to filter by name, IP, or `#tag`, then choose a DNS provider.
 4. Enable **Use DoH** if the provider supports it and Windows is compatible.
-5. Click **Apply DNS Settings**. The application applies the configuration, verifies resolution, and rolls back automatically if verification fails.
+5. Click **Apply DNS Settings**. The application applies the configuration, verifies resolution, and rolls back automatically after 30 seconds if verification fails (unless you click **Keep New DNS (Cancel Auto-Rollback)**).
 6. Click **Reset to DHCP** to restore automatic DNS.
 
 ## Configuration
@@ -145,7 +145,7 @@ python -m pip install -e ".[dev]"
 python -m pytest
 ```
 
-Repository conventions and agent instructions are in `AGENTS.md`. Release history is in [CHANGELOG.md](CHANGELOG.md).
+Repository conventions and agent instructions are in `AGENTS.md`. Release history is available on the [Releases](https://github.com/gulp79/DNSChanger/releases) page.
 
 ## License
 

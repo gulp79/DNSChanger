@@ -44,12 +44,14 @@ def request_admin_elevation():
     """Request administrator elevation."""
     try:
         import ctypes
+        import subprocess
+        params = subprocess.list2cmdline(sys.argv)
         ctypes.windll.shell32.ShellExecuteW(  # type: ignore
             None,
             "runas",
             sys.executable,
-            " ".join(sys.argv),
-            None,
+            params,
+            os.getcwd(),
             1
         )
     except Exception as e:

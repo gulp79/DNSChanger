@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Agent instructions for this repository. User-facing documentation lives in `README.md`; version history lives in `CHANGELOG.md`.
+Agent instructions for this repository. User-facing documentation lives in `README.md`; version history is tracked through Git commits and GitHub Releases.
 
 ## Project
 
@@ -43,7 +43,7 @@ python build.py pyinstaller                 # also: nuitka, clean, all
 | `scripts/` | Standalone config validate/create CLIs |
 | `tests/` | Pytest unit tests |
 
-Apply flow: `_apply_dns_thread` creates a snapshot, calls `set_dns_servers` or `configure_provider_doh`, then `verify_dns`; on failure it rolls back to the snapshot or DHCP after 30 seconds.
+Apply flow: `_apply_dns_thread` creates a snapshot, calls `set_dns_servers` or `configure_provider_doh`, and runs `verify_dns` in the background thread; on failure `_verify_dns_and_rollback` schedules an auto-rollback after 30 seconds (cancellable via **Keep New DNS**).
 
 ## Invariants
 
@@ -51,8 +51,8 @@ Apply flow: `_apply_dns_thread` creates a snapshot, calls `set_dns_servers` or `
 - Do not require administrator rights for unit tests.
 - Never bypass validation: new providers and fields go through `DNSProvider` / `DNSPolicy`.
 - The UI currently applies `provider.ipv4`; `ipv6` is schema-only until the apply path supports it.
-- Prefer one PowerShell script per operation; `PowerShellAdapter.execute` already applies timeout and hidden-window flags.
-- Never interpolate unvalidated input into PowerShell command strings (`-ExecutionPolicy Bypass -Command`).
+- Prefer `winreg` for read-only registry checks and batch PowerShell calls (`get_all_dns_servers`, `resolve_dns_batch`) over repeated `powershell.exe` invocations; `PowerShellAdapter.execute` applies `-NoProfile`, timeout, and hidden-window flags.
+- Never interpolate unvalidated input into PowerShell command strings (`_validate_interface_index`, `_validate_domain`).
 - DoH registration is system-wide. `DNSVerifier.rollback` restores DNS servers or DHCP only; it does not remove `Add-DnsClientDohServerAddress` entries or reset `EnableDohEbpf`.
 - Keep changes reversible: snapshot before changes, preserve DHCP reset, never disable Defender, firewall, or UAC.
 - Do not commit build output or runtime artifacts (`build/`, `dist/`, `release/`, `__pycache__/`, `dnschanger.log`).
@@ -62,15 +62,15 @@ Apply flow: `_apply_dns_thread` creates a snapshot, calls `set_dns_servers` or `
 - PEP 8, four spaces, `snake_case` for functions and variables, `PascalCase` for classes.
 - Add type hints and short Google-style docstrings to public functions and methods.
 - Core and PowerShell layers return `(bool, message)`; log details with `logging` and surface concise messages to the UI.
-- Blocking work runs off the Tk main thread (see `_apply_dns_thread`); update widgets on the main thread via `after`.
+- All blocking PowerShell and network work runs off the Tk main thread (`_refresh_interfaces`, `_update_current_status`, `_apply_dns_thread`, `_reset_dns`); update widgets on the main thread via `after` and guard async status updates with `_status_request_id`.
 - Add dependencies to `requirements.txt` and, when relevant, to `setup.py` extras.
 
 ## Tests and done criteria
 
-- Add or update tests in `tests/` for loader, model, and migration changes.
+- Add or update tests in `tests/` for loader, model, migration, verifier, and mocked PowerShell/DoH changes.
 - Run `python -m pytest` and report the exact result.
 - Changes in `ps/` or `ui/` require manual Windows verification with admin rights: apply, verify, rollback, reset to DHCP. State clearly what was not verified.
-- Update `README.md` for user-visible behavior and `CHANGELOG.md` for released changes.
+- Update `README.md` for user-visible behavior.
 - Do not add summary, report, or walkthrough files to the repository.
 
 ## Safety

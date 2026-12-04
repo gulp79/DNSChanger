@@ -41,18 +41,30 @@ class DNSChangerApp(ctk.CTk):
         self.configure(fg_color=DARK_GRAY)
         
         # Initialize components
+        project_root = Path(__file__).resolve().parent.parent
+        config_dir = Path.cwd()
+        if not (config_dir / "dns_providers.yaml").exists() and not (config_dir / "dns_list.txt").exists():
+            config_dir = project_root
+        self.config_dir = config_dir
+
         self.ps_adapter = PowerShellAdapter()
         self.doh_manager = DoHManager(self.ps_adapter)
-        self.dns_loader = DNSLoader()
+        self.dns_loader = DNSLoader(config_dir=self.config_dir)
         self.dns_verifier = DNSVerifier(self.ps_adapter)
         
         # State variables
         self.interface_vars = {}
+        self.all_providers: List[DNSProvider] = []
         self.selected_provider: Optional[DNSProvider] = None
+        self._selected_provider_frame: Optional[ctk.CTkFrame] = None
+        self._provider_frames: dict[str, ctk.CTkFrame] = {}
+        self._status_request_id: int = 0
+        self.search_var = ctk.StringVar(value="")
         self.use_doh_var = ctk.BooleanVar(value=True)
         self.flush_cache_var = ctk.BooleanVar(value=True)
         self.rollback_timer: Optional[threading.Timer] = None
         
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._setup_ui()
         self._load_initial_data()
     
@@ -94,7 +106,7 @@ class DNSChangerApp(ctk.CTk):
             text_color=TEXT_COLOR
         ).pack(side="left")
         
-        ctk.CTkButton(
+        self.refresh_btn = ctk.CTkButton(
             title_frame,
             text="↻",
             width=30,
@@ -102,7 +114,8 @@ class DNSChangerApp(ctk.CTk):
             fg_color=ACID_GREEN,
             text_color=DARK_GRAY,
             hover_color=BUTTON_HOVER_COLOR
-        ).pack(side="right")
+        )
+        self.refresh_btn.pack(side="right")
         
         self.interfaces_scroll = ctk.CTkScrollableFrame(frame, fg_color="transparent")
         self.interfaces_scroll.grid(row=1, column=0, padx=15, pady=(0, 15), sticky="nsew")
@@ -111,7 +124,7 @@ class DNSChangerApp(ctk.CTk):
         """Create DNS providers panel."""
         frame = ctk.CTkFrame(self, fg_color=LIGHT_GRAY, corner_radius=10)
         frame.grid(row=0, column=1, padx=(10, 20), pady=20, sticky="nsew")
-        frame.grid_rowconfigure(2, weight=1)
+        frame.grid_rowconfigure(3, weight=1)
         frame.grid_columnconfigure(0, weight=1)
         
         ctk.CTkLabel(
@@ -119,11 +132,11 @@ class DNSChangerApp(ctk.CTk):
             text="DNS Providers",
             font=ctk.CTkFont(size=16, weight="bold"),
             text_color=TEXT_COLOR
-        ).grid(row=0, column=0, padx=15, pady=15, sticky="w")
+        ).grid(row=0, column=0, padx=15, pady=(15, 8), sticky="w")
         
         # DoH toggle
         doh_frame = ctk.CTkFrame(frame, fg_color="transparent")
-        doh_frame.grid(row=1, column=0, padx=15, pady=(0, 10), sticky="ew")
+        doh_frame.grid(row=1, column=0, padx=15, pady=(0, 8), sticky="ew")
         
         self.doh_toggle = ctk.CTkSwitch(
             doh_frame,
@@ -142,10 +155,22 @@ class DNSChangerApp(ctk.CTk):
             font=ctk.CTkFont(size=11)
         )
         self.doh_status_label.pack(side="left", padx=10)
+
+        # Quick search filter
+        search_entry = ctk.CTkEntry(
+            frame,
+            placeholder_text="Filter providers by name, IP, or #tag...",
+            textvariable=self.search_var,
+            fg_color=DARK_GRAY,
+            border_color="#3E3E3E",
+            text_color=TEXT_COLOR
+        )
+        search_entry.grid(row=2, column=0, padx=15, pady=(0, 8), sticky="ew")
+        self.search_var.trace_add("write", lambda *_: self._filter_providers())
         
         # Providers list
         self.providers_scroll = ctk.CTkScrollableFrame(frame, fg_color="transparent")
-        self.providers_scroll.grid(row=2, column=0, padx=15, pady=(0, 15), sticky="nsew")
+        self.providers_scroll.grid(row=3, column=0, padx=15, pady=(0, 15), sticky="nsew")
     
     def _create_status_frame(self):
         """Create current status panel."""
@@ -194,14 +219,15 @@ class DNSChangerApp(ctk.CTk):
         )
         self.apply_btn.grid(row=1, column=0, padx=5, pady=5, sticky="ew")
         
-        ctk.CTkButton(
+        self.reset_btn = ctk.CTkButton(
             frame,
             text="Reset to DHCP",
             command=self._reset_dns,
             fg_color=WARNING_COLOR,
             text_color=DARK_GRAY,
             hover_color="#CC8400"
-        ).grid(row=1, column=1, padx=5, pady=5, sticky="ew")
+        )
+        self.reset_btn.grid(row=1, column=1, padx=5, pady=5, sticky="ew")
         
         ctk.CTkButton(
             frame,
@@ -210,6 +236,15 @@ class DNSChangerApp(ctk.CTk):
             fg_color=LIGHT_GRAY,
             hover_color="#3E3E3E"
         ).grid(row=1, column=2, padx=5, pady=5, sticky="ew")
+
+        self.cancel_rollback_btn = ctk.CTkButton(
+            frame,
+            text="Keep New DNS (Cancel Auto-Rollback)",
+            command=self._cancel_rollback_from_ui,
+            fg_color=ACID_GREEN,
+            text_color=DARK_GRAY,
+            hover_color=BUTTON_HOVER_COLOR,
+        )
         
         # Status label
         self.status_label = ctk.CTkLabel(
@@ -218,28 +253,29 @@ class DNSChangerApp(ctk.CTk):
             text_color=TEXT_COLOR,
             font=ctk.CTkFont(size=12)
         )
-        self.status_label.grid(row=2, column=0, columnspan=3, pady=10)
+        self.status_label.grid(row=3, column=0, columnspan=3, pady=10)
     
     def _load_initial_data(self):
         """Load initial data (interfaces and providers)."""
-        # Check DoH support
+        # Check DoH support (fast registry read via winreg)
         supported, msg = self.doh_manager.is_supported()
         if not supported:
             self.doh_toggle.configure(state="disabled")
             self.doh_status_label.configure(text="⚠️ " + msg.split('.')[0])
             self.use_doh_var.set(False)
         
-        # Load providers
+        # Load providers from local YAML/JSON
         self._load_providers()
         
-        # Load interfaces
+        # Load interfaces asynchronously so the window renders immediately
         self._refresh_interfaces()
-        
-        self._update_status("Ready", SUCCESS_COLOR)
     
     def _load_providers(self):
         """Load DNS providers from configuration."""
         providers = self.dns_loader.load_providers()
+        self.all_providers = providers
+        self._selected_provider_frame = None
+        self._provider_frames.clear()
         
         if not providers:
             # Check for migration
@@ -262,11 +298,39 @@ class DNSChangerApp(ctk.CTk):
             self._create_provider_button(provider)
         
         logger.info(f"Loaded {len(providers)} DNS providers")
+
+    def _filter_providers(self):
+        """Filter displayed provider cards by search query."""
+        query = self.search_var.get().strip().lower().lstrip("#")
+        for provider in self.all_providers:
+            frame = self._provider_frames.get(provider.name)
+            if frame is None:
+                continue
+            if not query:
+                frame.pack(fill="x", padx=5, pady=3)
+                continue
+            matches = (
+                query in provider.name.lower()
+                or any(query in ip for ip in provider.ipv4)
+                or any(query in tag.lower() for tag in provider.tags)
+            )
+            if matches:
+                frame.pack(fill="x", padx=5, pady=3)
+            else:
+                frame.pack_forget()
+
+    @staticmethod
+    def _bind_click_recursive(widget, callback):
+        """Bind left-click on widget and all descendants so the entire card is clickable."""
+        widget.bind("<Button-1>", callback)
+        for child in widget.winfo_children():
+            DNSChangerApp._bind_click_recursive(child, callback)
     
     def _create_provider_button(self, provider: DNSProvider):
         """Create a provider selection button."""
         btn_frame = ctk.CTkFrame(self.providers_scroll, fg_color=DARK_GRAY, corner_radius=5)
         btn_frame.pack(fill="x", padx=5, pady=3)
+        self._provider_frames[provider.name] = btn_frame
         
         # Provider name and badges
         info_frame = ctk.CTkFrame(btn_frame, fg_color="transparent")
@@ -315,24 +379,36 @@ class DNSChangerApp(ctk.CTk):
         ).pack(padx=10, pady=(0, 5), anchor="w")
         
         # Select button
-        def select_provider():
+        def select_provider(_event=None):
             self.selected_provider = provider
             self._update_status(f"Selected: {provider.name}", TEXT_COLOR)
-            # Highlight selected
-            for child in self.providers_scroll.winfo_children():
-                child.configure(fg_color=DARK_GRAY)
+            if self._selected_provider_frame is not None and self._selected_provider_frame.winfo_exists():
+                self._selected_provider_frame.configure(fg_color=DARK_GRAY)
             btn_frame.configure(fg_color="#3A3A3A")
+            self._selected_provider_frame = btn_frame
         
-        btn_frame.bind("<Button-1>", lambda e: select_provider())
-        for child in btn_frame.winfo_children():
-            child.bind("<Button-1>", lambda e: select_provider())
+        self._bind_click_recursive(btn_frame, select_provider)
     
     def _refresh_interfaces(self):
-        """Refresh network interfaces list."""
+        """Refresh network interfaces list asynchronously."""
         self._update_status("Loading interfaces...", TEXT_COLOR)
-        
-        adapters = self.ps_adapter.get_network_adapters(include_virtual=False, include_down=False)
-        
+        self.refresh_btn.configure(state="disabled")
+
+        def worker():
+            adapters = self.ps_adapter.get_network_adapters(include_virtual=False, include_down=False)
+            self.after(0, lambda: self._populate_interfaces(adapters))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _populate_interfaces(self, adapters):
+        """Populate network interfaces checkboxes on the main thread."""
+        self.refresh_btn.configure(state="normal")
+
+        # Preserve previously selected interface indices
+        previously_selected = {
+            idx for idx, (var, _name) in self.interface_vars.items() if var.get() != "off"
+        }
+
         # Clear existing
         for widget in self.interfaces_scroll.winfo_children():
             widget.destroy()
@@ -345,11 +421,13 @@ class DNSChangerApp(ctk.CTk):
                 text_color=WARNING_COLOR
             ).pack(pady=20)
             self._update_status("No active adapters found", WARNING_COLOR)
+            self._update_current_status()
             return
         
         # Add interface checkboxes
         for adapter in adapters:
-            var = ctk.StringVar(value="off")
+            initial_val = adapter.index if adapter.index in previously_selected else "off"
+            var = ctk.StringVar(value=initial_val)
             self.interface_vars[adapter.index] = (var, adapter.name)
             
             cb = ctk.CTkCheckBox(
@@ -358,7 +436,7 @@ class DNSChangerApp(ctk.CTk):
                 variable=var,
                 onvalue=adapter.index,
                 offvalue="off",
-                command=lambda: self._update_current_status(),
+                command=self._update_current_status,
                 fg_color=ACID_GREEN,
                 hover_color=BUTTON_HOVER_COLOR
             )
@@ -368,22 +446,63 @@ class DNSChangerApp(ctk.CTk):
         self._update_current_status()
     
     def _update_current_status(self):
-        """Update current DNS status display."""
-        # Clear existing
-        for widget in self.status_scroll.winfo_children():
-            widget.destroy()
-        
+        """Update current DNS status display asynchronously."""
+        self._status_request_id += 1
+        req_id = self._status_request_id
         selected = self._get_selected_interfaces()
         
         if not selected:
+            for widget in self.status_scroll.winfo_children():
+                widget.destroy()
             ctk.CTkLabel(
                 self.status_scroll,
                 text="No interfaces selected",
                 text_color="gray"
             ).pack(pady=20)
             return
-        
-        for index, name in selected:
+
+        # Show brief loading indicator without blocking UI
+        for widget in self.status_scroll.winfo_children():
+            widget.destroy()
+        ctk.CTkLabel(
+            self.status_scroll,
+            text="Loading DNS configuration...",
+            text_color="gray"
+        ).pack(pady=20)
+
+        def worker():
+            all_dns = self.ps_adapter.get_all_dns_servers()
+            all_doh = self.doh_manager.get_doh_servers() if self.doh_manager.doh_supported else []
+
+            entries = []
+            for index, name in selected:
+                dns_servers = all_dns.get(str(index))
+                if dns_servers is None:
+                    dns_servers = self.ps_adapter.get_dns_servers(index)
+
+                doh_state = None
+                if dns_servers and self.doh_manager.doh_supported:
+                    doh_state = self.doh_manager.get_interface_doh_state(
+                        index,
+                        name,
+                        dns_servers=dns_servers,
+                        all_doh_servers=all_doh,
+                    )
+                entries.append((name, dns_servers, doh_state))
+
+            self.after(0, lambda: self._render_current_status(req_id, entries))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_current_status(self, req_id: int, entries):
+        """Render fetched DNS status entries on the main thread."""
+        if req_id != self._status_request_id:
+            return
+
+        for widget in self.status_scroll.winfo_children():
+            widget.destroy()
+
+        for name, dns_servers, doh_state in entries:
             frame = ctk.CTkFrame(self.status_scroll, fg_color=DARK_GRAY, corner_radius=5)
             frame.pack(fill="x", padx=5, pady=5)
             
@@ -394,8 +513,6 @@ class DNSChangerApp(ctk.CTk):
                 text_color=ACID_GREEN
             ).pack(anchor="w", padx=10, pady=(5, 0))
             
-            dns_servers = self.ps_adapter.get_dns_servers(index)
-            
             if dns_servers:
                 dns_text = "DNS: " + ", ".join(dns_servers)
                 ctk.CTkLabel(
@@ -405,16 +522,13 @@ class DNSChangerApp(ctk.CTk):
                     font=ctk.CTkFont(size=11)
                 ).pack(anchor="w", padx=10, pady=(0, 5))
                 
-                # Check DoH status
-                if self.doh_manager.doh_supported:
-                    doh_state = self.doh_manager.get_interface_doh_state(index, name)
-                    if doh_state.doh_servers:
-                        ctk.CTkLabel(
-                            frame,
-                            text="🔒 DoH Active",
-                            text_color=ACID_GREEN,
-                            font=ctk.CTkFont(size=10)
-                        ).pack(anchor="w", padx=10, pady=(0, 5))
+                if doh_state and doh_state.doh_servers:
+                    ctk.CTkLabel(
+                        frame,
+                        text="🔒 DoH Active",
+                        text_color=ACID_GREEN,
+                        font=ctk.CTkFont(size=10)
+                    ).pack(anchor="w", padx=10, pady=(0, 5))
             else:
                 ctk.CTkLabel(
                     frame,
@@ -423,6 +537,29 @@ class DNSChangerApp(ctk.CTk):
                     font=ctk.CTkFont(size=11)
                 ).pack(anchor="w", padx=10, pady=(0, 5))
     
+    def _cancel_rollback_timer(self):
+        """Cancel any active auto-rollback timer and hide the keep button."""
+        if self.rollback_timer is not None:
+            self.rollback_timer.cancel()
+            self.rollback_timer = None
+        if self.cancel_rollback_btn.winfo_ismapped():
+            self.cancel_rollback_btn.grid_remove()
+
+    def _cancel_rollback_from_ui(self):
+        """Allow the user to keep the new DNS settings and cancel auto-rollback."""
+        self._cancel_rollback_timer()
+        self._update_status("✓ New DNS settings kept (auto-rollback cancelled)", SUCCESS_COLOR)
+
+    def _on_close(self):
+        """Clean up timers before closing the application."""
+        self._cancel_rollback_timer()
+        self.destroy()
+
+    def _set_action_buttons_state(self, state: str):
+        """Enable or disable primary action buttons."""
+        self.apply_btn.configure(state=state)
+        self.reset_btn.configure(state=state)
+
     def _apply_dns(self):
         """Apply DNS settings with verification."""
         selected = self._get_selected_interfaces()
@@ -435,22 +572,31 @@ class DNSChangerApp(ctk.CTk):
             messagebox.showwarning("No Provider", "Please select a DNS provider.")
             return
         
+        provider = self.selected_provider
+        use_doh = bool(self.use_doh_var.get())
+        flush_cache = bool(self.flush_cache_var.get())
+
         # Confirm action
-        msg = f"Apply {self.selected_provider.name} to {len(selected)} interface(s)?"
+        msg = f"Apply {provider.name} to {len(selected)} interface(s)?"
         if not messagebox.askyesno("Confirm", msg):
             return
         
-        self.apply_btn.configure(state="disabled")
+        self._cancel_rollback_timer()
+        self._set_action_buttons_state("disabled")
         self._update_status("Applying DNS settings...", TEXT_COLOR)
         
         # Inizia il tracciamento del tempo di applicazione totale (incluso avvio script PS)
         start_apply_time = time.time()
         
         # Run in thread to avoid blocking UI
-        threading.Thread(target=self._apply_dns_thread, args=(selected, start_apply_time), daemon=True).start()
+        threading.Thread(
+            target=self._apply_dns_thread,
+            args=(selected, provider, use_doh, flush_cache, start_apply_time),
+            daemon=True,
+        ).start()
     
-    def _apply_dns_thread(self, selected, start_apply_time):
-        """Apply DNS settings in background thread."""
+    def _apply_dns_thread(self, selected, provider: DNSProvider, use_doh: bool, flush_cache: bool, start_apply_time: float):
+        """Apply DNS settings and verify resolution in background thread."""
         success_count = 0
         failed = []
         
@@ -459,21 +605,21 @@ class DNSChangerApp(ctk.CTk):
             self.dns_verifier.create_snapshot(index, name)
             
             # Apply DNS
-            if self.use_doh_var.get() and self.doh_manager.doh_supported:
+            if use_doh and self.doh_manager.doh_supported:
                 # Apply with DoH
                 success, msg = self.doh_manager.configure_provider_doh(
                     index,
-                    self.selected_provider.ipv4,
-                    self.selected_provider.doh_template,
-                    self.selected_provider.policy.encrypted_only,
-                    self.selected_provider.policy.autoupgrade,
-                    self.selected_provider.policy.allow_udp_fallback
+                    provider.ipv4,
+                    provider.doh_template,
+                    provider.policy.encrypted_only,
+                    provider.policy.autoupgrade,
+                    provider.policy.allow_udp_fallback
                 )
             else:
                 # Apply without DoH
                 success, msg = self.ps_adapter.set_dns_servers(
                     index,
-                    self.selected_provider.ipv4,
+                    provider.ipv4,
                     validate=True
                 )
             
@@ -483,50 +629,67 @@ class DNSChangerApp(ctk.CTk):
                 failed.append((name, msg))
         
         # Flush cache if requested
-        if self.flush_cache_var.get():
+        if flush_cache:
             self.ps_adapter.flush_dns_cache()
             
         apply_duration_ms = (time.time() - start_apply_time) * 1000
-        
-        # Verify DNS
-        self.after(0, lambda: self._verify_dns_and_rollback(selected, success_count, failed, apply_duration_ms))
-    
-    def _verify_dns_and_rollback(self, selected, success_count, failed, apply_duration_ms):
-        """Verify DNS and setup rollback timer."""
+
+        # Verify DNS in background thread (never block Tk main loop!)
+        verification_result = None
         if success_count > 0:
-            result = self.dns_verifier.verify_dns()
-            
+            self.after(0, lambda: self._update_status("Verifying DNS resolution...", TEXT_COLOR))
+            verification_result = self.dns_verifier.verify_dns()
+        
+        # Update UI and schedule rollback if needed
+        self.after(
+            0,
+            lambda: self._verify_dns_and_rollback(
+                selected, success_count, failed, apply_duration_ms, verification_result
+            ),
+        )
+    
+    def _verify_dns_and_rollback(self, selected, success_count, failed, apply_duration_ms, result):
+        """Handle verification result and setup rollback timer on the main thread."""
+        if success_count > 0 and result is not None:
             if result.is_successful:
-                total_time = apply_duration_ms + result.duration_ms
-                msg = (f"✓ DNS applied to {success_count} interface(s).\n"
-                       f"Verification passed (Apply: {apply_duration_ms:.0f}ms, Verify: {result.duration_ms:.0f}ms)")
+                msg = (
+                    f"✓ DNS applied to {success_count} interface(s).\n"
+                    f"Verification passed (Apply: {apply_duration_ms:.0f}ms, Verify: {result.duration_ms:.0f}ms)"
+                )
                 self._update_status(msg, SUCCESS_COLOR)
             else:
                 self._update_status(
-                    f"⚠️ DNS applied but verification failed. Auto-rollback in 30s...",
+                    "⚠️ DNS applied but verification failed. Auto-rollback in 30s...",
                     WARNING_COLOR
                 )
-                # Setup rollback timer
+                self.cancel_rollback_btn.grid(row=2, column=0, columnspan=3, padx=5, pady=(5, 0), sticky="ew")
                 self.rollback_timer = threading.Timer(30, self._auto_rollback, args=(selected,))
+                self.rollback_timer.daemon = True
                 self.rollback_timer.start()
         
         if failed:
             error_msg = "\n".join([f"{name}: {msg}" for name, msg in failed])
             messagebox.showerror("Errors", f"Failed on some interfaces:\n{error_msg}")
         
-        self.apply_btn.configure(state="normal")
+        self._set_action_buttons_state("normal")
         self._update_current_status()
     
     def _auto_rollback(self, selected):
         """Auto rollback after verification failure."""
-        for index, name in selected:
+        self.rollback_timer = None
+        for index, _name in selected:
             self.dns_verifier.rollback(index)
         
-        self.after(0, lambda: self._update_status("DNS rolled back to previous settings", WARNING_COLOR))
-        self.after(0, self._update_current_status)
+        def on_done():
+            if self.cancel_rollback_btn.winfo_ismapped():
+                self.cancel_rollback_btn.grid_remove()
+            self._update_status("DNS rolled back to previous settings", WARNING_COLOR)
+            self._update_current_status()
+
+        self.after(0, on_done)
     
     def _reset_dns(self):
-        """Reset DNS to DHCP."""
+        """Reset DNS to DHCP asynchronously."""
         selected = self._get_selected_interfaces()
         
         if not selected:
@@ -535,21 +698,41 @@ class DNSChangerApp(ctk.CTk):
         
         if not messagebox.askyesno("Confirm", f"Reset {len(selected)} interface(s) to DHCP?"):
             return
-        
-        success_count = 0
-        for index, name in selected:
-            success, msg = self.ps_adapter.reset_dns(index)
-            if success:
-                success_count += 1
-        
-        self._update_status(f"Reset {success_count} interface(s) to DHCP", SUCCESS_COLOR)
-        self._update_current_status()
+
+        self._cancel_rollback_timer()
+        self._set_action_buttons_state("disabled")
+        self._update_status("Resetting DNS to DHCP...", TEXT_COLOR)
+        flush_cache = bool(self.flush_cache_var.get())
+
+        def worker():
+            success_count = 0
+            failed = []
+            for index, name in selected:
+                success, msg = self.ps_adapter.reset_dns(index)
+                if success:
+                    success_count += 1
+                else:
+                    failed.append((name, msg))
+            if flush_cache:
+                self.ps_adapter.flush_dns_cache()
+
+            def on_done():
+                self._set_action_buttons_state("normal")
+                if failed:
+                    error_msg = "\n".join([f"{name}: {msg}" for name, msg in failed])
+                    messagebox.showerror("Errors", f"Failed to reset some interfaces:\n{error_msg}")
+                self._update_status(f"Reset {success_count} interface(s) to DHCP", SUCCESS_COLOR)
+                self._update_current_status()
+
+            self.after(0, on_done)
+
+        threading.Thread(target=worker, daemon=True).start()
     
     def _show_migration_dialog(self):
         """Show migration dialog."""
         can_mig, msg = can_migrate(
-            Path.cwd() / "dns_list.txt",
-            Path.cwd() / "dns_providers.yaml"
+            self.config_dir / "dns_list.txt",
+            self.config_dir / "dns_providers.yaml"
         )
         
         if not can_mig:
@@ -562,8 +745,8 @@ class DNSChangerApp(ctk.CTk):
     def _migrate_legacy_file(self):
         """Migrate legacy dns_list.txt to YAML."""
         success, msg = migrate_txt_to_yaml(
-            Path.cwd() / "dns_list.txt",
-            Path.cwd() / "dns_providers.yaml",
+            self.config_dir / "dns_list.txt",
+            self.config_dir / "dns_providers.yaml",
             backup=True
         )
         

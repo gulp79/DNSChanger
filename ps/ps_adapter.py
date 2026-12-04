@@ -3,6 +3,7 @@
 import subprocess
 import json
 import logging
+import re
 from typing import List, Optional, Tuple, Dict, Any
 from dataclasses import dataclass
 from enum import Enum
@@ -50,6 +51,26 @@ class PowerShellAdapter:
     
     # Default timeout for PowerShell commands (seconds)
     DEFAULT_TIMEOUT = 30
+    _DOMAIN_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$')
+
+    @staticmethod
+    def _validate_interface_index(interface_index: str) -> int:
+        """Validate that interface_index is a non-negative integer."""
+        try:
+            idx = int(str(interface_index).strip())
+            if idx < 0:
+                raise ValueError("Interface index must be non-negative")
+            return idx
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid interface index: {interface_index!r}") from exc
+
+    @classmethod
+    def _validate_domain(cls, domain: str) -> str:
+        """Validate domain name before passing it to PowerShell."""
+        cleaned = domain.strip()
+        if not cleaned or len(cleaned) > 253 or not cls._DOMAIN_RE.match(cleaned):
+            raise ValueError(f"Invalid domain name: {domain!r}")
+        return cleaned
     
     def __init__(self, timeout: int = DEFAULT_TIMEOUT):
         """
@@ -87,7 +108,7 @@ class PowerShellAdapter:
             logger.debug(f"Executing PowerShell command: {command[:100]}...")
             
             completed_process = subprocess.run(
-                ["powershell", "-ExecutionPolicy", "Bypass", "-Command", command],
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
                 capture_output=capture_output,
                 text=True,
                 timeout=timeout,
@@ -245,17 +266,22 @@ class PowerShellAdapter:
         Returns:
             List of DNS server addresses (empty if DHCP)
         """
+        try:
+            idx = self._validate_interface_index(interface_index)
+        except ValueError as e:
+            logger.error(str(e))
+            return []
+
         command = f"""
-        Get-DnsClientServerAddress -InterfaceIndex {interface_index} | 
-        Where-Object {{$_.AddressFamily -eq 2}} | 
-        Select-Object ServerAddresses | 
+        Get-DnsClientServerAddress -InterfaceIndex {idx} -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Select-Object ServerAddresses |
         ConvertTo-Json
         """
         
         success, output = self.execute(command)
         
         if not success:
-            logger.error(f"Failed to get DNS servers for interface {interface_index}")
+            logger.error(f"Failed to get DNS servers for interface {idx}")
             return []
         
         try:
@@ -266,15 +292,50 @@ class PowerShellAdapter:
             
             # Handle both single dict and list of dicts
             if isinstance(data, dict):
-                return data.get('ServerAddresses', [])
+                return data.get('ServerAddresses') or []
             elif isinstance(data, list) and len(data) > 0:
-                return data[0].get('ServerAddresses', [])
+                return data[0].get('ServerAddresses') or []
             
             return []
             
         except (json.JSONDecodeError, KeyError, IndexError) as e:
             logger.error(f"Failed to parse DNS servers: {e}")
             return []
+
+    def get_all_dns_servers(self) -> Dict[str, List[str]]:
+        """
+        Get current IPv4 DNS servers for all interfaces in a single PowerShell call.
+
+        Returns:
+            Mapping from interface index (as string) to list of DNS server addresses.
+        """
+        command = """
+        @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Select-Object InterfaceIndex, ServerAddresses) |
+        ConvertTo-Json -Depth 3
+        """
+
+        success, output = self.execute(command)
+        if not success or not output:
+            return {}
+
+        try:
+            data = json.loads(output)
+            if isinstance(data, dict):
+                data = [data]
+
+            result: Dict[str, List[str]] = {}
+            for item in data:
+                iface_idx = item.get('InterfaceIndex')
+                if iface_idx is not None:
+                    servers = item.get('ServerAddresses') or []
+                    if isinstance(servers, str):
+                        servers = [servers]
+                    result[str(iface_idx)] = list(servers)
+            return result
+        except (json.JSONDecodeError, TypeError) as e:
+            logger.error(f"Failed to parse all DNS servers: {e}")
+            return {}
     
     def set_dns_servers(
         self,
@@ -295,22 +356,27 @@ class PowerShellAdapter:
         """
         if not dns_servers:
             return False, "No DNS servers provided"
+
+        try:
+            idx = self._validate_interface_index(interface_index)
+        except ValueError as e:
+            return False, str(e)
         
         # Format DNS addresses for PowerShell
         formatted_dns = ",".join([f'"{dns.strip()}"' for dns in dns_servers])
         validate_flag = "-Validate" if validate else ""
         
         command = f"""
-        Set-DnsClientServerAddress -InterfaceIndex {interface_index} -ServerAddresses ({formatted_dns}) {validate_flag}
+        Set-DnsClientServerAddress -InterfaceIndex {idx} -ServerAddresses ({formatted_dns}) {validate_flag}
         """
         
         success, output = self.execute(command)
         
         if success:
-            logger.info(f"Set DNS servers for interface {interface_index}: {dns_servers}")
-            return True, f"DNS servers applied successfully"
+            logger.info(f"Set DNS servers for interface {idx}: {dns_servers}")
+            return True, "DNS servers applied successfully"
         else:
-            logger.error(f"Failed to set DNS for interface {interface_index}: {output}")
+            logger.error(f"Failed to set DNS for interface {idx}: {output}")
             return False, output
     
     def reset_dns(self, interface_index: str) -> Tuple[bool, str]:
@@ -323,15 +389,20 @@ class PowerShellAdapter:
         Returns:
             Tuple of (success, message)
         """
-        command = f"Set-DnsClientServerAddress -InterfaceIndex {interface_index} -ResetServerAddresses"
+        try:
+            idx = self._validate_interface_index(interface_index)
+        except ValueError as e:
+            return False, str(e)
+
+        command = f"Set-DnsClientServerAddress -InterfaceIndex {idx} -ResetServerAddresses"
         
         success, output = self.execute(command)
         
         if success:
-            logger.info(f"Reset DNS to DHCP for interface {interface_index}")
+            logger.info(f"Reset DNS to DHCP for interface {idx}")
             return True, "DNS reset to automatic (DHCP)"
         else:
-            logger.error(f"Failed to reset DNS for interface {interface_index}: {output}")
+            logger.error(f"Failed to reset DNS for interface {idx}: {output}")
             return False, output
     
     def resolve_dns(self, domain: str, timeout: int = 5) -> Tuple[bool, str]:
@@ -345,7 +416,12 @@ class PowerShellAdapter:
         Returns:
             Tuple of (success, error_message)
         """
-        command = f"Resolve-DnsName -Name {domain} -DnsOnly -QuickTimeout -ErrorAction Stop"
+        try:
+            clean_domain = self._validate_domain(domain)
+        except ValueError as e:
+            return False, str(e)
+
+        command = f"Resolve-DnsName -Name '{clean_domain}' -DnsOnly -QuickTimeout -ErrorAction Stop"
         
         success, output = self.execute(command, timeout=timeout)
         
@@ -353,6 +429,80 @@ class PowerShellAdapter:
             return True, ""
         else:
             return False, output
+
+    def resolve_dns_batch(
+        self,
+        domains: List[str],
+        timeout: int = 5
+    ) -> Dict[str, Tuple[bool, str]]:
+        """
+        Test DNS resolution for multiple domains in a single PowerShell invocation.
+
+        Args:
+            domains: List of domain names to resolve
+            timeout: Timeout in seconds per domain (used to bound total timeout)
+
+        Returns:
+            Dict mapping each domain to (success, error_message)
+        """
+        if not domains:
+            return {}
+
+        validated_domains: List[str] = []
+        results: Dict[str, Tuple[bool, str]] = {}
+
+        for domain in domains:
+            try:
+                validated_domains.append(self._validate_domain(domain))
+            except ValueError as e:
+                results[domain] = (False, str(e))
+
+        if not validated_domains:
+            return results
+
+        ps_domains = ",".join(f"'{d}'" for d in validated_domains)
+        command = f"""
+        $domains = @({ps_domains})
+        $out = foreach ($d in $domains) {{
+            try {{
+                $null = Resolve-DnsName -Name $d -DnsOnly -QuickTimeout -ErrorAction Stop
+                [PSCustomObject]@{{ Domain = $d; Success = $true; Error = '' }}
+            }} catch {{
+                [PSCustomObject]@{{ Domain = $d; Success = $false; Error = $_.Exception.Message }}
+            }}
+        }}
+        @($out) | ConvertTo-Json -Compress
+        """
+
+        total_timeout = max(timeout * len(validated_domains), timeout + 5)
+        success, output = self.execute(command, timeout=total_timeout)
+
+        if not success:
+            for d in validated_domains:
+                results[d] = (False, output)
+            return results
+
+        try:
+            data = json.loads(output) if output else []
+            if isinstance(data, dict):
+                data = [data]
+
+            for item in data:
+                d = item.get('Domain', '')
+                ok = bool(item.get('Success', False))
+                err = '' if ok else self._format_error(str(item.get('Error', 'Resolution failed')))
+                if d:
+                    results[d] = (ok, err)
+
+            for d in validated_domains:
+                if d not in results:
+                    results[d] = (False, "No resolution result returned")
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse batch DNS resolution JSON: {e}")
+            for d in validated_domains:
+                results[d] = (False, "Failed to parse DNS resolution output")
+
+        return results
     
     def flush_dns_cache(self) -> Tuple[bool, str]:
         """

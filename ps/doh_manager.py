@@ -1,10 +1,16 @@
 """DNS over HTTPS (DoH) manager for Windows 11/Server 2022."""
 
+import json
 import logging
 import platform
-from typing import List, Optional, Tuple, Dict
+from typing import List, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
+
+try:
+    import winreg
+except ImportError:  # pragma: no cover - non-Windows environments
+    winreg = None  # type: ignore
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +122,26 @@ class DoHManager:
         return True, "DoH is supported and available"
     
     def _check_policy(self) -> Tuple[bool, str]:
-        """Check if DoH is blocked by Group Policy."""
+        """Check if DoH is blocked by Group Policy via Windows Registry."""
+        if winreg is not None:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",
+                ) as key:
+                    val, _ = winreg.QueryValueEx(key, "EnableAutoDoh")
+                    if val == 0:
+                        return True, (
+                            "DoH is blocked by Group Policy. Contact your system administrator to enable DoH, "
+                            "or modify the registry key: "
+                            "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient\\EnableAutoDoh"
+                        )
+                    return False, ""
+            except FileNotFoundError:
+                return False, ""
+            except OSError as e:
+                logger.debug(f"Could not read EnableAutoDoh via winreg, falling back: {e}")
+
         command = """
         try {
             $policy = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient' -Name EnableAutoDoh -ErrorAction SilentlyContinue
@@ -129,16 +154,16 @@ class DoHManager:
             'ALLOWED'
         }
         """
-        
+
         success, output = self.ps_adapter.execute(command)
-        
+
         if success and output.strip() == 'BLOCKED':
             return True, (
                 "DoH is blocked by Group Policy. Contact your system administrator to enable DoH, "
                 "or modify the registry key: "
                 "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient\\EnableAutoDoh"
             )
-        
+
         return False, ""
     
     def add_doh_server(
@@ -231,7 +256,6 @@ class DoHManager:
             return []
         
         try:
-            import json
             data = json.loads(output)
             
             # Handle single item vs array
@@ -307,22 +331,30 @@ class DoHManager:
             logger.error(f"Failed to set encryption mode: {error_msg}")
             return False, error_msg
     
-    def get_interface_doh_state(self, interface_index: str, interface_name: str) -> DoHState:
+    def get_interface_doh_state(
+        self,
+        interface_index: str,
+        interface_name: str,
+        dns_servers: Optional[List[str]] = None,
+        all_doh_servers: Optional[List[DoHServer]] = None
+    ) -> DoHState:
         """
         Get DoH state for a network interface.
         
         Args:
             interface_index: Network interface index
             interface_name: Network interface name
+            dns_servers: Optional pre-fetched DNS servers for this interface
+            all_doh_servers: Optional pre-fetched list of registered DoH servers
             
         Returns:
             DoHState object
         """
-        # Get DNS servers for interface
-        dns_servers = self.ps_adapter.get_dns_servers(interface_index)
+        if dns_servers is None:
+            dns_servers = self.ps_adapter.get_dns_servers(interface_index)
         
-        # Get registered DoH servers
-        all_doh_servers = self.get_doh_servers()
+        if all_doh_servers is None:
+            all_doh_servers = self.get_doh_servers()
         
         # Find DoH servers that match interface DNS servers
         interface_doh_servers = [
@@ -344,8 +376,25 @@ class DoHManager:
         
         return state
     
-    def _get_encryption_info(self, interface_index: str) -> Tuple[bool, Optional[str]]:
+    def _get_encryption_info(self, interface_index: str = "") -> Tuple[bool, Optional[str]]:
         """Get encryption information by reading the Dnscache registry key."""
+        if winreg is not None:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters",
+                ) as key:
+                    val, _ = winreg.QueryValueEx(key, "EnableDohEbpf")
+                    if val == 1:
+                        return True, "Encrypted only (DoH)"
+                    elif val == 0:
+                        return False, "Automatic (encryption disabled)"
+                    return False, None
+            except FileNotFoundError:
+                return False, None
+            except OSError as e:
+                logger.debug(f"Could not read EnableDohEbpf via winreg, falling back: {e}")
+
         reg_path = r"HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters"
         value_name = "EnableDohEbpf"
         
@@ -395,78 +444,73 @@ class DoHManager:
         Returns:
             Tuple of (success, message)
         """
-        messages = []
-        
+        if not dns_servers:
+            return False, "No DNS servers provided"
+
+        try:
+            idx = int(str(interface_index).strip())
+            if idx < 0:
+                raise ValueError("Interface index must be non-negative")
+        except (TypeError, ValueError):
+            return False, f"Invalid interface index: {interface_index!r}"
+
         # Combinare l'impostazione DNS e DoH in un singolo comando PowerShell
         # per evitare l'overhead di avviare ripetutamente powershell.exe
         formatted_dns = ",".join([f'"{dns.strip()}"' for dns in dns_servers])
-        
-        ps_script = f"""
-        $ErrorActionPreference = 'Stop'
-        $msgs = @()
-        
-        try {{
-            # 1. Imposta i server DNS
-            Set-DnsClientServerAddress -InterfaceIndex {interface_index} -ServerAddresses ({formatted_dns}) -Validate
-            $msgs += "DNS servers applied successfully"
-            
-            # 2. Configura DoH se richiesto e supportato
-            $needs_doh = $false
-            if ('{doh_template}' -ne 'None' -and '{doh_template}' -ne '') {{
-                $needs_doh = $true
-            }}
-        """
-        
-        if self.doh_supported:
-            ps_script += f"""
-            if ($needs_doh) {{
-                # Rimuovi eventuali DoH precedenti per i nuovi IP
-                foreach ($dns in ({formatted_dns})) {{
-                    Remove-DnsClientDohServerAddress -ServerAddress $dns -ErrorAction SilentlyContinue
-                    
-                    # Aggiungi il nuovo DoH
-                    Add-DnsClientDohServerAddress `
-                        -ServerAddress $dns `
-                        -DohTemplate '{doh_template}' `
-                        -AutoUpgrade:${str(policy_auto_upgrade)} `
-                        -AllowFallbackToUdp:${str(policy_allow_fallback)}
-                        
-                    $msgs += "DoH configured for $dns"
-                }}
-            """
-            if self.encryption_supported and policy_encrypted_only:
-                ps_script += f"""
-                # Imposta Encryption Only Mode (Windows 11+)
-                $reg_path = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters'
-                if (-not (Test-Path $reg_path)) {{
-                    New-Item -Path $reg_path -Force | Out-Null
-                }}
-                Set-ItemProperty -Path $reg_path -Name 'EnableDohEbpf' -Value 1 -Type DWord
-                Restart-Service -Name Dnscache -Force -ErrorAction SilentlyContinue
-                $msgs += "🔒 Encryption: Encrypted only"
-                """
-            ps_script += """
-            }
-            """
-        else:
-            ps_script += """
-            if ($needs_doh) {
-                $msgs += "⚠️  DoH not supported on this Windows version"
-            }
-            """
-            
-        ps_script += """
-            $msgs -join "`n"
-        } catch {
-            Write-Error $_.Exception.Message
-            exit 1
-        }
-        """
-        
+        has_doh_template = bool(doh_template and doh_template.strip())
+
+        ps_parts = [
+            "$ErrorActionPreference = 'Stop'",
+            "$msgs = @()",
+            "try {",
+            f"    Set-DnsClientServerAddress -InterfaceIndex {idx} -ServerAddresses ({formatted_dns}) -Validate",
+            '    $msgs += "DNS servers applied successfully"',
+        ]
+
+        if has_doh_template and self.doh_supported:
+            safe_template = doh_template.strip().replace("'", "''")
+            ps_parts.append(
+                f"""    foreach ($dns in @({formatted_dns})) {{
+        Remove-DnsClientDohServerAddress -ServerAddress $dns -ErrorAction SilentlyContinue
+        Add-DnsClientDohServerAddress `
+            -ServerAddress $dns `
+            -DohTemplate '{safe_template}' `
+            -AutoUpgrade:${str(policy_auto_upgrade)} `
+            -AllowFallbackToUdp:${str(policy_allow_fallback)}
+        $msgs += "DoH configured for $dns"
+    }}"""
+            )
+            if self.encryption_supported:
+                target_ebpf = 1 if policy_encrypted_only else 0
+                label = "🔒 Encryption: Encrypted only" if policy_encrypted_only else "🔓 Encryption: Automatic"
+                ps_parts.append(
+                    f"""    $reg_path = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters'
+    if (-not (Test-Path $reg_path)) {{
+        New-Item -Path $reg_path -Force | Out-Null
+    }}
+    $cur = (Get-ItemProperty -Path $reg_path -Name 'EnableDohEbpf' -ErrorAction SilentlyContinue).EnableDohEbpf
+    if ($cur -ne {target_ebpf}) {{
+        Set-ItemProperty -Path $reg_path -Name 'EnableDohEbpf' -Value {target_ebpf} -Type DWord
+        Restart-Service -Name Dnscache -Force -ErrorAction SilentlyContinue
+    }}
+    $msgs += "{label}" """
+                )
+        elif has_doh_template and not self.doh_supported:
+            ps_parts.append('    $msgs += "⚠️  DoH not supported on this Windows version"')
+
+        ps_parts.extend([
+            '    $msgs -join "`n"',
+            "} catch {",
+            "    Write-Error $_.Exception.Message",
+            "    exit 1",
+            "}",
+        ])
+
+        ps_script = "\n".join(ps_parts)
         success, output = self.ps_adapter.execute(ps_script)
         
         if success:
-            logger.info(f"Applied DNS and DoH configuration for interface {interface_index}")
+            logger.info(f"Applied DNS and DoH configuration for interface {idx}")
             return True, output.strip()
         else:
             logger.error(f"Failed to apply DNS/DoH configuration: {output}")

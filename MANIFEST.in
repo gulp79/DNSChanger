@@ -1,10 +1,8 @@
 # Include documentation
 include README.md
+include AGENTS.md
 include LICENSE
 include CHANGELOG.md
-include CONTRIBUTING.md
-include DEPLOYMENT.md
-include PROJECT_SUMMARY.md
 
 # Include configuration files
 include dns_providers.yaml

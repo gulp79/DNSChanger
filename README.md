@@ -1,378 +1,152 @@
-# DNS Changer - Advanced Edition
+# DNS Changer
+
 [![GitHub release](https://img.shields.io/github/v/release/gulp79/DNSChanger?include_prereleases)](https://github.com/gulp79/DNSChanger/releases/latest)
 ![Total Downloads](https://img.shields.io/github/downloads/gulp79/DNSChanger/total)
-![Latest Downloads](https://img.shields.io/github/downloads/gulp79/DNSChanger/latest/total)
-![DNS Changer Interface](https://img.shields.io/badge/Platform-Windows-blue)
+![Platform](https://img.shields.io/badge/Platform-Windows-blue)
 ![Python](https://img.shields.io/badge/Python-3.12+-green)
 ![License](https://img.shields.io/badge/License-MIT-orange)
 
-A modern, feature-rich DNS management tool for Windows with support for DNS over HTTPS (DoH), automatic verification, and intelligent rollback.
+A Windows desktop application for configuring DNS servers and native DNS over HTTPS (DoH), with automatic verification and rollback.
 
-<img width="1488" height="1385" alt="image" src="https://github.com/user-attachments/assets/a62b6941-547a-4707-a0f5-26dab398702d" />
+![DNS Changer interface](https://github.com/user-attachments/assets/a62b6941-547a-4707-a0f5-26dab398702d)
 
-## ✨ Features
+## Features
 
-### Core Functionality
-- 🎨 **Modern Dark Interface**: Sleek dark theme with acid green accents
-- 🔌 **Smart Interface Detection**: Automatically detects and lists only active physical network adapters
-- 📋 **Multiple Interface Support**: Apply DNS settings to one or multiple interfaces simultaneously
-- 🔄 **Automatic Verification**: Test DNS functionality after applying changes
-- ⏱️ **Smart Rollback**: Automatic rollback if DNS verification fails
-- 🔐 **Administrator Rights**: Automatic elevation to administrator privileges when needed
+- Detects active physical network adapters and applies settings to one or more at once.
+- Loads DNS providers from YAML or JSON, validated with Pydantic.
+- Registers native DoH servers on Windows 11 / Server 2022+ and supports encrypted-only mode.
+- Verifies DNS resolution after applying and automatically rolls back on failure.
+- Resets DNS to DHCP and optionally flushes the DNS cache.
+- Migrates the legacy `dns_list.txt` format to YAML.
+- Requests UAC elevation automatically and logs to `dnschanger.log`.
 
-### DNS over HTTPS (DoH)
-- 🔒 **Native DoH Support**: Full integration with Windows 11/Server 2022 DoH capabilities
-- 🌐 **Encrypted DNS**: Configure encrypted-only DNS when supported
-- 🚀 **Auto-Upgrade**: Automatically upgrade to DoH when available
-- 📊 **DoH Status Indicators**: Real-time display of DoH configuration status
+## Requirements
 
-### Configuration Management
-- 📝 **YAML-Based Configuration**: Structured DNS provider definitions
-- 🏷️ **Provider Tags**: Filter and organize DNS providers by tags (privacy, security, ad-block, etc.)
-- 🔄 **Legacy Migration**: Automatic migration from old `dns_list.txt` format
-- ✅ **Schema Validation**: Pydantic-based validation ensures configuration correctness
+- Windows 10 20H2+ / Windows 11 / Windows Server 2019+.
+- DoH and encrypted-only mode require Windows 11 or Windows Server 2022+.
+- Python 3.12+ when running from source.
+- Administrator privileges to change network settings.
 
-### Advanced Features
-- 🧪 **DNS Verification**: Test DNS resolution before finalizing changes
-- 📸 **Snapshot & Rollback**: Create snapshots before changes for easy rollback
-- 🗑️ **Cache Flushing**: Optional automatic DNS cache flush after applying changes
-- 📋 **Current Status Display**: View configured DNS servers for each interface
+## Installation
 
-## 📋 Prerequisites
+### Run from source
 
-### Required
-- **Windows 10** (20H2 or later) / **Windows 11** / **Windows Server 2019+**
-- **Python 3.12 or higher**
-- **Administrator privileges** (application will request elevation)
+```powershell
+git clone https://github.com/gulp79/DNSChanger.git
+cd DNSChanger
+python -m pip install -r requirements.txt
+python dns_changer.py
+```
 
-### For Full DoH Support
-- **Windows 11** or **Windows Server 2022** or later
-- DoH features are available but limited on Windows 10
+### Standalone executable
 
-## 🚀 Installation
+Download the latest release from the [Releases](https://github.com/gulp79/DNSChanger/releases) page, extract it, and run `DNSChanger.exe`.
 
-### Option 1: Run from Source
+## Usage
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/gulp79/DNSChanger.git
-   cd DNSChanger
-   ```
+1. Launch the application and accept the UAC prompt.
+2. Select one or more network interfaces.
+3. Choose a DNS provider.
+4. Enable **Use DoH** if the provider supports it and Windows is compatible.
+5. Click **Apply DNS Settings**. The application applies the configuration, verifies resolution, and rolls back automatically if verification fails.
+6. Click **Reset to DHCP** to restore automatic DNS.
 
-2. **Install dependencies**:
-   ```bash
-   pip install -r requirements.txt
-   ```
+## Configuration
 
-3. **Run the application**:
-   ```bash
-   python dns_changer.py
-   ```
-
-### Option 2: Standalone Executable
-
-1. Download the latest release from the [Releases](https://github.com/gulp79/DNSChanger/releases) page
-2. Extract the files to a folder
-3. Run `DNSChanger.exe`
-
-## 📖 Usage
-
-### First Launch
-
-1. The application will automatically request administrator privileges
-2. Network interfaces will be loaded and displayed in the left panel
-3. If you have a legacy `dns_list.txt`, you'll be prompted to migrate to the new YAML format
-
-### Applying DNS Settings
-
-1. **Select Interface(s)**: Check one or more network interfaces from the left panel
-2. **Choose DNS Provider**: Select a DNS provider from the right panel
-3. **Configure DoH** (optional): Toggle "Use DoH" to enable DNS over HTTPS
-4. **Apply Changes**: Click "Apply DNS Settings"
-5. **Verification**: DNS will be verified automatically
-6. **Confirm**: If verification passes, changes are applied permanently
-
-### DNS over HTTPS (DoH)
-
-When DoH is enabled and supported:
-- 🔒 DoH servers are automatically registered with Windows
-- 🔐 Encryption mode is configured based on provider policy
-- ✅ DoH status is displayed for each interface
-- ⚠️ Fallback options are configured according to provider settings
-
-### Automatic Rollback
-
-If DNS verification fails after applying settings:
-- ⏱️ A 30-second countdown timer starts
-- 🔄 Previous DNS configuration is automatically restored
-- ⚠️ You'll be notified of the rollback
-
-### Resetting to DHCP
-
-1. Select the interface(s) you want to reset
-2. Click "Reset to DHCP"
-3. DNS settings will be restored to automatic configuration
-
-## ⚙️ Configuration
-
-### DNS Providers File (`dns_providers.yaml`)
-
-The application uses a structured YAML file for DNS provider definitions:
+Providers are defined in `dns_providers.yaml`:
 
 ```yaml
 version: 1
 providers:
   - name: "Cloudflare"
     ipv4: ["1.1.1.1", "1.0.0.1"]
+    ipv6: ["2606:4700:4700::1111"]
     doh_template: "https://cloudflare-dns.com/dns-query"
     tags: ["privacy", "fast", "public"]
     policy:
       encrypted_only: true
       autoupgrade: true
       allow_udp_fallback: false
-  
-  - name: "Google DNS"
-    ipv4: ["8.8.8.8", "8.8.4.4"]
-    doh_template: "https://dns.google/dns-query"
-    tags: ["public", "fast"]
-    policy:
-      encrypted_only: true
-      autoupgrade: true
-      allow_udp_fallback: false
 ```
 
-### Provider Fields
+| Field | Description |
+| --- | --- |
+| `name` | Unique display name (required). |
+| `ipv4` | IPv4 DNS addresses applied by the UI (required). |
+| `ipv6` | IPv6 addresses; currently schema-only. |
+| `doh_template` | DoH endpoint URL. |
+| `tags` | Free-form categories used for filtering. |
+| `policy.encrypted_only` | Require encrypted DNS; needs `doh_template` and Windows 11+. |
+| `policy.autoupgrade` | Upgrade to DoH automatically when possible. |
+| `policy.allow_udp_fallback` | Allow unencrypted fallback. |
 
-- **name**: Display name for the provider
-- **ipv4**: List of IPv4 DNS server addresses (required)
-- **ipv6**: List of IPv6 DNS server addresses (optional)
-- **doh_template**: DoH template URL for encrypted DNS (optional)
-- **tags**: Categorization tags (privacy, security, ad-block, etc.)
-- **policy**: DoH policy configuration
-  - **encrypted_only**: Require encrypted DNS only (Windows 11+)
-  - **autoupgrade**: Automatically upgrade to DoH when available
-  - **allow_udp_fallback**: Allow fallback to unencrypted DNS
+An enterprise example is available in `dns_providers_enterprise_example.yaml`.
 
-### Adding Custom DNS Providers
+### Helper scripts
 
-1. Edit `dns_providers.yaml`
-2. Add your provider following the schema above
-3. Restart the application or click "Refresh"
+```powershell
+# Validate a configuration file
+python scripts/validate_config.py dns_providers.yaml
 
-## 🔄 Migrating from Legacy Format
-
-If you have an existing `dns_list.txt` file:
-
-1. Click "Migrate from dns_list.txt" button
-2. The tool will automatically convert entries to YAML format
-3. A backup of any existing `dns_providers.yaml` will be created
-4. Review the migrated providers
-
-The legacy format was:
+# Create a provider interactively
+python scripts/create_config.py
 ```
-# Format: Name,PrimaryDNS,SecondaryDNS
+
+### Legacy migration
+
+If `dns_list.txt` exists and `dns_providers.yaml` does not, the application offers to migrate it. The legacy format is:
+
+```text
+# Name,PrimaryDNS,SecondaryDNS
 Google,8.8.8.8,8.8.4.4
 Cloudflare,1.1.1.1,1.0.0.1
 ```
 
-## 🛠️ Building from Source
+## Build
 
-### Using PyInstaller
-
-```bash
-pip install pyinstaller
-pyinstaller DNSChanger.spec
-```
-
-The executable will be created in the `dist/` folder.
-
-### Using Nuitka
-
-```bash
-pip install nuitka ordered-set
-python -m nuitka --standalone --onefile --windows-console-mode=disable --enable-plugin=tk-inter --windows-icon-from-ico=icona.ico --windows-uac-admin dns_changer.py
-```
-
-### GitHub Actions (Automated Builds)
-
-The project includes GitHub Actions workflows for automated builds:
-- **PyInstaller Build**: `.github/workflows/build-pyinstaller.yml`
-- **Nuitka Build**: `.github/workflows/build-nuitka.yml`
-
-Workflows can be triggered manually from the Actions tab.
-
-## 🔧 Technical Details
-
-### Architecture
-
-```
-dnschanger/
-├── core/               # Business logic
-│   ├── dns_loader.py   # YAML provider loading
-│   ├── dns_verifier.py # DNS verification & rollback
-│   └── migration.py    # Legacy migration
-├── ps/                 # PowerShell integration
-│   ├── ps_adapter.py   # Windows DNS management
-│   └── doh_manager.py  # DoH configuration
-├── models/             # Data models (Pydantic)
-│   └── dns_provider.py # Provider schema
-└── ui/                 # User interface (CustomTkinter)
-    └── main_window.py  # Main application window
-```
-
-### PowerShell Commands Used
-
-The application uses the following PowerShell cmdlets:
-
-#### Network Adapters
 ```powershell
-Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
+# PyInstaller (fast)
+python build.py pyinstaller
+
+# Nuitka (optimized, slower)
+python build.py nuitka
 ```
 
-#### DNS Configuration
+Both produce `DNSChanger.exe` and a release folder. The GitHub Actions workflows in `.github/workflows/` can also be triggered manually.
+
+## Troubleshooting
+
+| Problem | Solution |
+| --- | --- |
+| DoH not supported | Requires Windows 11 or Server 2022+. Plain DNS still works on Windows 10. |
+| Access denied | Run as administrator; the app should request elevation automatically. |
+| No active adapters | Verify the adapter is connected and enabled, then refresh the interface list. |
+| Verification failed | The app rolls back after 30 seconds. Check provider reachability and firewall rules. |
+| DoH blocked by policy | Check the `EnableAutoDoh` value under `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient`. |
+
+Detailed diagnostics are written to `dnschanger.log` in the working directory.
+
+## Project structure
+
+```text
+dns_changer.py     Entry point, logging, UAC elevation
+core/              Provider loading, verification, legacy migration
+ps/                PowerShell adapter and DoH manager
+models/            Pydantic provider schema
+ui/                CustomTkinter interface
+scripts/           Standalone validate/create configuration tools
+tests/             Pytest unit tests
+```
+
+## Development
+
 ```powershell
-# Set DNS servers
-Set-DnsClientServerAddress -InterfaceIndex <ID> -ServerAddresses ("8.8.8.8","1.1.1.1") -Validate
-
-# Reset to DHCP
-Set-DnsClientServerAddress -InterfaceIndex <ID> -ResetServerAddresses
-
-# Get current DNS
-Get-DnsClientServerAddress -InterfaceIndex <ID>
+python -m pip install -e ".[dev]"
+python -m pytest
 ```
 
-#### DoH Configuration (Windows 11+)
-```powershell
-# Register DoH server
-Add-DnsClientDohServerAddress -ServerAddress "1.1.1.1" `
-  -DohTemplate "https://cloudflare-dns.com/dns-query" `
-  -AutoUpgrade:$true -AllowFallbackToUdp:$false
+Repository conventions and agent instructions are in `AGENTS.md`. Release history is in [CHANGELOG.md](CHANGELOG.md).
 
-# List DoH servers
-Get-DnsClientDohServerAddress
+## License
 
-# Configure interface encryption
-Set-NetDnsTransitionConfiguration -InterfaceIndex <ID> `
-  -Protocol DoH -OnlyUseEncryption $true
-```
-
-#### DNS Verification
-```powershell
-# Test DNS resolution
-Resolve-DnsName -Name example.com -DnsOnly -QuickTimeout
-
-# Flush DNS cache
-ipconfig /flushdns
-```
-
-## 🐛 Troubleshooting
-
-### Common Issues
-
-**"DoH not supported"**
-- DoH requires Windows 11 or Windows Server 2022 or later
-- Check your Windows version: `winver`
-- Basic DNS functionality works on Windows 10
-
-**"Access denied" or "Administrator rights required"**
-- Right-click the application and select "Run as administrator"
-- The application should automatically request elevation
-
-**"No active network adapters found"**
-- Ensure you're running as administrator
-- Check that your network adapters are connected and enabled
-- Try clicking "Refresh Interfaces"
-
-**"DNS changes not taking effect"**
-- Some applications may cache DNS settings
-- Try flushing DNS cache: `ipconfig /flushdns`
-- Restart your browser or the affected application
-- Restart the network adapter if necessary
-
-**"DNS verification failed"**
-- Check if your DNS servers are reachable
-- Verify that firewall rules allow DNS traffic
-- Try a different DNS provider
-- The application will automatically rollback to previous settings
-
-**"DoH blocked by policy"**
-- Your organization may have disabled DoH via Group Policy
-- Contact your system administrator
-- Basic DNS functionality remains available
-
-### Logging
-
-The application creates a log file: `dnschanger.log`
-
-Check this file for detailed error messages and debugging information.
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-### Development Setup
-
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature-name`
-3. Make your changes
-4. Add tests if applicable
-5. Test thoroughly on Windows
-6. Submit a pull request
-
-### Code Style
-
-- Follow PEP 8 guidelines
-- Use type hints
-- Add docstrings to functions and classes
-- Keep functions focused and modular
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- Built with [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter) for the modern GUI
-- Uses [Pydantic](https://pydantic-docs.helpmanual.io/) for data validation
-- Uses [PyYAML](https://pyyaml.org/) for configuration parsing
-- Windows PowerShell for network configuration
-- Inspired by the need for a modern, visual DNS management tool with DoH support
-
-## 📝 Changelog
-
-### v2.0.0 (Advanced Edition)
-- ✨ **NEW**: DNS over HTTPS (DoH) support for Windows 11/Server 2022
-- ✨ **NEW**: YAML-based DNS provider configuration with schema validation
-- ✨ **NEW**: Automatic DNS verification with smart rollback
-- ✨ **NEW**: Provider tags and filtering system
-- ✨ **NEW**: Migration tool for legacy dns_list.txt format
-- ✨ **NEW**: DNS cache flushing option
-- ✨ **NEW**: Real-time DoH status indicators
-- ✨ **NEW**: Snapshot and rollback functionality
-- ✨ **NEW**: Modular architecture with separated concerns
-- 🔧 **IMPROVED**: Enhanced error handling and user feedback
-- 🔧 **IMPROVED**: More reliable network adapter detection
-- 🔧 **IMPROVED**: Better Windows version detection
-- 📚 **IMPROVED**: Comprehensive documentation and examples
-
-### v1.0.0
-- Initial release
-- Basic DNS changing functionality
-- Modern dark theme interface
-- Multiple interface selection
-
----
-
-## ⚠️ Important Notes
-
-- This application modifies system network settings
-- Always ensure you have a way to revert changes if needed
-- The "Reset to DHCP" function can restore default settings
-- DoH features require Windows 11 or Server 2022 or later
-- Administrator privileges are required for all network changes
-
----
-
-**Made with ❤️ for better DNS management on Windows**
-
-![Downloads](https://img.shields.io/github/downloads/gulp79/DNSChanger/total?style=for-the-badge&labelColor=21262d&color=238636)
+MIT — see [LICENSE](LICENSE).

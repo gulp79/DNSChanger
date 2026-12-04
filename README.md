@@ -6,6 +6,14 @@
 ![Python](https://img.shields.io/badge/Python-3.12+-green)
 ![License](https://img.shields.io/badge/License-MIT-orange)
 
+---
+
+☕ **Enjoying my work?**
+
+<a href="https://ko-fi.com/gulp79"><img src="ui/kofi-support.webp" alt="Support me on Ko-fi" height="128" style="vertical-align: middle;" /></a>
+
+---
+
 A Windows desktop application for configuring DNS servers and native DNS over HTTPS (DoH), with automatic verification and rollback.
 
 ![DNS Changer interface](https://github.com/user-attachments/assets/a62b6941-547a-4707-a0f5-26dab398702d)
